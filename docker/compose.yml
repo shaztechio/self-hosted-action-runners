@@ -1,0 +1,31 @@
+services:
+  github-runner:
+    image: myoung34/github-runner:latest
+    container_name: gh-runner-linux
+    restart: unless-stopped
+    cpus: 2.0
+    mem_limit: 4g
+    environment:
+      RUNNER_SCOPE: org
+      ORG_NAME: YOUR_ORG_NAME
+      RUNNER_GROUP: private-nas-runners
+      RUNNER_NAME_PREFIX: terramaster-linux
+      RUNNER_WORKDIR: /tmp/gh-runner-work
+      LABELS: linux,x64,nas
+      EPHEMERAL: "true"
+      UNSET_CONFIG_VARS: "true"
+
+      # Option A (Recommended): GitHub App auth (Org permission: Self-hosted runners Read & Write)
+      APP_ID: YOUR_APP_ID
+      APP_LOGIN: YOUR_ORG_NAME
+      APP_PRIVATE_KEY: |
+        -----BEGIN RSA PRIVATE KEY-----
+        REPLACE_WITH_YOUR_GITHUB_APP_PRIVATE_KEY
+        -----END RSA PRIVATE KEY-----
+
+      # Option B (Simpler alternative): Fine-grained PAT (Org permission: Self-hosted runners Read & Write)
+      # IMPORTANT: Never set ACCESS_TOKEN and APP_ID/APP_PRIVATE_KEY at the same time.
+      # ACCESS_TOKEN: YOUR_GITHUB_PAT
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/gh-runner-work:/tmp/gh-runner-work

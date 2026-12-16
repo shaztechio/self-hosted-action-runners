@@ -1,0 +1,106 @@
+name: macOS CI (MacBook Pro -> Cloud Fallback)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      runner_mode:
+        description: "Runner target override"
+        type: choice
+        default: auto
+        options:
+          - auto
+          - local
+          - blacksmith
+          - github
+
+jobs:
+  select-runner:
+    runs-on: [self-hosted, linux, x64, nas]
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - name: Wake MacBook Pro and choose macOS runner
+        id: pick
+        env:
+          RUNNER_MODE: ${{ inputs.runner_mode || 'auto' }}
+          # Change default here to 'blacksmith-6vcpu-macos-latest' or set GitHub Variable FALLBACK_RUNNER
+          FALLBACK_RUNNER: ${{ vars.FALLBACK_RUNNER || 'macos-latest' }}
+          GH_TOKEN: ${{ secrets.ORG_RUNNERS_READ_TOKEN }}
+          ORG: YOUR_ORG_NAME
+          MACBOOK_WAKE_SSH_KEY: ${{ secrets.MACBOOK_WAKE_SSH_KEY }}
+          MACBOOK_USER: ${{ secrets.MACBOOK_USER }}
+          MACBOOK_LAN_IP: ${{ secrets.MACBOOK_LAN_IP }}
+        run: |
+          set -euo pipefail
+
+          if [ "$RUNNER_MODE" = "blacksmith" ]; then
+            echo 'runner="blacksmith-6vcpu-macos-latest"' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$RUNNER_MODE" = "github" ]; then
+            echo 'runner="macos-latest"' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 1. Send SSH wake poke (triggers Apple TV Sleep Proxy & runs caffeinate for 5 min)
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$MACBOOK_WAKE_SSH_KEY" > ~/.ssh/wake_key
+          chmod 600 ~/.ssh/wake_key
+
+          # Run in background with a short connect timeout; ignore failure if MacBook is away from home
+          ssh -i ~/.ssh/wake_key \
+              -o StrictHostKeyChecking=no \
+              -o UserKnownHostsFile=/dev/null \
+              -o BatchMode=yes \
+              -o ConnectTimeout=5 \
+              "${MACBOOK_USER}@${MACBOOK_LAN_IP}" >/dev/null 2>&1 &
+          SSH_PID=$!
+
+          # 2. Poll GitHub Org Runners API up to 30s (6 x 5s) for an online, idle macbook-m3 runner
+          MAX_CHECKS=6
+          for i in $(seq 1 "$MAX_CHECKS"); do
+            ONLINE=$(curl -fsSL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/orgs/${ORG}/actions/runners" \
+              | jq '[.runners[] | select((.labels | map(.name) | index("macbook-m3")) and .status == "online" and .busy == false)] | length')
+
+            if [ "${ONLINE:-0}" -gt 0 ]; then
+              echo "macbook-m3 is online and idle (attempt $i/$MAX_CHECKS)."
+              echo 'runner=["self-hosted","macOS","ARM64","macbook-m3"]' >> "$GITHUB_OUTPUT"
+              kill "$SSH_PID" >/dev/null 2>&1 || true
+              exit 0
+            fi
+            sleep 5
+          done
+
+          kill "$SSH_PID" >/dev/null 2>&1 || true
+
+          if [ "$RUNNER_MODE" = "local" ]; then
+            echo "Error: runner_mode=local requested, but macbook-m3 did not come online within 30s." >&2
+            exit 1
+          fi
+
+          echo "macbook-m3 unreachable or busy — falling back to ${FALLBACK_RUNNER}."
+          echo "runner=\"${FALLBACK_RUNNER}\"" >> "$GITHUB_OUTPUT"
+
+  build-mac:
+    needs: select-runner
+    runs-on: ${{ fromJson(needs.select-runner.outputs.runner) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show runner environment
+        run: |
+          hostname
+          sw_vers
+          xcodebuild -version
+
+      - name: Run build & tests
+        run: |
+          # Replace with your xcodebuild / swift test command
+          xcodebuild -version
